@@ -2,17 +2,17 @@
 
 **Portable Small Language Model** is a USB-first, zero-install local AI control environment. It is designed to keep executable code, downloaded inference engines, and GGUF models on removable media while providing a private local inference server and an optional desktop automation workflow.
 
-**Current beta: v0.0.5 — source-only; no `.exe` is included.**
+**Current beta: v0.0.6 — normal bug-fix; source-only, with no `.exe` included.**
 
-Zero-install, air-gapped portable AI assistant and UI Automation click-agent running entirely from a USB drive via native PowerShell and HTML.
+Zero-install, air-gapped portable AI assistant and UI Automation click-agent. The source `Run.bat` workflow uses HTML; the standalone Windows executable provides a native desktop interface.
 
-PSLM uses PowerShell for hardware detection and process orchestration, a plain HTML control surface for user interaction, a local `llama-server` process for inference, and a restricted automation API for preview and approval-driven desktop actions.
+PSLM uses PowerShell for hardware detection and process orchestration, a local `llama-server` process for inference, and a restricted automation API for preview and approval-driven desktop actions.
 
 ![PSLM official mark](https://img.shields.io/badge/PSLM-Official%20Mark-1e7e34?style=for-the-badge)
 
 ## Core Principles
 
-- **Zero install:** No required application installation on the host PC. Runtime assets are resolved relative to `$PSScriptRoot`.
+- **Zero install:** No required application installation on the host PC. The standalone app carries its PSLM-owned UI and code in the executable and extracts its local runtime beside itself.
 - **Air-gapped operation:** Once downloaded, inference and the control interface can operate without cloud AI services.
 - **Removable-media portability:** Remove the USB device to leave no runtime engine or model on the host.
 - **Hardware adaptation:** Detect NVIDIA hardware and use the CUDA profile when `nvidia-smi` is available; otherwise use the CPU profile.
@@ -67,13 +67,21 @@ CPU mode requires a CPU-compatible engine and a model such as a 1.5B–4B Q4_K_M
 
 Selections on the same drive as PSLM are saved as relative paths so they remain portable when a USB drive letter changes. Selections on another drive use absolute paths. Choices are saved locally in `asset_paths.json`, which is excluded from Git. Existing files in `bin_cpu`, `bin_cuda`, and `models/cpu-model.gguf` or `models/cuda-model.gguf` continue to work as defaults.
 
-The UI opens on an app-style chat view with message bubbles, timestamps, and an animated local-model thinking state. Up to 12 recent messages are stored in the browser's local storage on this computer and reused as chat context; **清除對話** removes both the visible transcript and its local record. Chat is not synchronized to a cloud service. Light/dark themes and a focused workspace mode are also available.
+The source HTML UI stores chat history in that browser's local storage. The standalone executable instead stores up to 12 recent messages in `PSLM_Runtime\chat-history.json`. Both histories remain on the computer and are not synchronized to a cloud service.
+
+## Native standalone Windows application (local build)
+
+The C# executable embeds the native desktop UI, a real console-based TerminalUI, Agent controls, local service script, asset downloader, configuration, and documentation. Chat, setup, RAG indexing, movement recording, PowerShell explanation, and approval-driven desktop actions run locally. The TerminalUI is an interactive text interface in a terminal, not a textbox inside the GUI.
+
+At startup the executable extracts its embedded PowerShell service and configuration into a `PSLM_Runtime` folder beside itself, starts the service without a visible console window, and shows the native UI. Open **TerminalUI** from the app's Tools tab, run `PSLM.exe --tui`, or run `PSLM.exe /start.pslm` from Command Prompt/Windows Terminal to use the TUI as the main interface. The TUI supports typed local file paths and safe allow-listed commands. Neither native mode uses a WebView, Edge, Chrome, or any other browser. The app needs a writable location for its runtime folder. `PSLM_installer.exe` embeds `PSLM.exe` and can install it without the project checkout; its desktop shortcut uses Ctrl+Alt+F to start the same TerminalUI command.
+
+The app does not bundle `llama-server.exe` or GGUF weights. Those large third-party assets remain user-selected or are downloaded separately, so users can choose a compatible engine/model and comply with the applicable licenses. For an offline session, place or select those assets locally; no internet connection is required by the app itself once they are available. Windows PowerShell 5.1 and the Windows .NET Framework are used as OS components. The local packaging sources are in `test_code(not pushing)`: build `PSLM.exe` with `Build-PSLM.bat`, then build the source-independent installer with `Build-PSLM-Installer.bat`. The GitHub v0.0.6 release remains source-only.
 
 ### Review a PowerShell script before running it
 
 Use **PowerShell 程式解說** to select a `.ps1` file inside the PSLM project. The local model analyzes the script as untrusted text and describes its purpose and visible side effects; it does not execute the script. Review both the explanation and the displayed source before selecting **我已檢查，執行此腳本**. A second native Windows confirmation is required. PSLM rechecks the script SHA-256 and project path, then opens a visible PowerShell window without bypassing the Windows execution policy. Scripts outside the project, changed after review, or linked through symbolic links/junctions are rejected.
 
-The inference health endpoint is available at `http://127.0.0.1:8080/health`. The daemon management API is bound only to `http://127.0.0.1:8091`.
+The inference health endpoint is available at `http://127.0.0.1:8080/health`. The daemon management API is bound only to `http://127.0.0.1:8091`; the native executable keeps its random API token in process memory and does not expose a URL or browser page.
 
 ## Downloading Official Assets
 
@@ -163,9 +171,9 @@ The daemon augments chat completion requests with the highest-ranked chunks and 
 
 For a larger knowledge base or stronger semantic retrieval, replace `Search-RagIndex` with a local ONNX, DirectML, Windows ML, or llama.cpp embedding backend. The HTTP and citation interfaces can remain unchanged.
 
-## Terminal Prompt
+## TerminalUI (native TUI)
 
-The control UI includes a restricted terminal prompt. It is not a general PowerShell or command prompt and does not invoke `Invoke-Expression`, `cmd.exe`, or an unrestricted shell.
+The standalone executable opens a keyboard-driven, console-based TerminalUI from the Tools tab, with `PSLM.exe --tui`, or with `PSLM.exe /start.pslm`. The installer creates a desktop shortcut by default; pressing Ctrl+Alt+F starts that TUI. It includes local chat, typed engine/model paths, local RAG indexing, movement recording, approval-first Agent actions, PowerShell explanation, and the restricted command prompt. It does not execute arbitrary PowerShell, invoke `Invoke-Expression`, or run `cmd.exe`.
 
 Supported read-only commands include:
 
@@ -178,7 +186,16 @@ Supported read-only commands include:
 - `history`
 - `help`
 
-The TerminalUI also offers one-click buttons for help, the current folder, file listing, and Git status.
+The command prompt accepts these commands directly in the terminal:
+
+```text
+help
+pwd
+ls
+git status
+```
+
+The HTML source interface has a separate quick-command prompt; that is not the native executable's TerminalUI.
 
 The following Git operations are state-changing and require Human-in-the-Loop approval:
 
@@ -187,6 +204,8 @@ The following Git operations are state-changing and require Human-in-the-Loop ap
 - `git push`
 
 Git commits use the configured Git identity (`user.name` and `user.email`) when available; otherwise PSLM uses the fallback identity `PSLM User <pslm@localhost>`.
+
+The HTML TerminalUI includes **Link GitHub** for the Git prompt. It requires the GitHub CLI (`gh`) and opens GitHub's device sign-in in a separate console and browser. GitHub CLI manages the credentials and configures HTTPS Git authentication; PSLM does not read or store access tokens. Review the GitHub account and repository before approving `git push`.
 
 Terminal file access is resolved beneath the PSLM USB directory. Shell expansion characters, command chaining, arbitrary executable names, redirection, and paths outside the project are rejected. Every command and output summary is appended to `terminal.jsonl`, which is excluded from Git and may contain sensitive filesystem names or output.
 
@@ -198,7 +217,9 @@ The local management API exposes a small loopback-only interface:
 |---|---|---|
 | `GET` | `/status` | Report hardware profile, resource state, and movement recorder state |
 | `POST` | `/setup/select` | Open a native file picker for the active profile's engine or GGUF model |
+| `POST` | `/setup/path` | Validate a typed local engine or GGUF model path for the active profile |
 | `POST` | `/powershell/explain` | Select a project-local PowerShell script and request a static explanation from the local model |
+| `POST` | `/powershell/explain-path` | Validate a typed project-local PowerShell path and request a static explanation |
 | `POST` | `/powershell/run` | Request human approval and launch an unchanged, recently reviewed project script |
 | `POST` | `/completion` | Forward an OpenAI-compatible chat request to local llama.cpp |
 | `POST` | `/search` | Perform a zero-dependency local DuckDuckGo HTML search request |
@@ -208,8 +229,11 @@ The local management API exposes a small loopback-only interface:
 | `POST` | `/rag/index` | Build the local knowledge index from `knowledge/` |
 | `POST` | `/rag/search` | Search indexed knowledge with lightweight term/phrase matching |
 | `POST` | `/terminal` | Run an allowlisted read-only command or approved Git operation |
+| `GET` | `/github/status` | Check whether GitHub CLI is installed and authenticated |
+| `POST` | `/github/link` | Start GitHub CLI device login using HTTPS Git credentials |
+| `POST` | `/shutdown` | Stop the local service when the native application closes |
 
-At each start, the daemon generates a cryptographically random session token and passes it to the bundled UI in the local file URL fragment. All management requests require the `X-PSLM-Token` header; CORS is limited to the opaque `null` origin used by the local file UI. The token is not written to disk or logs. Keep the UI URL private while the daemon is running. This protects against ordinary websites attempting cross-origin requests, but is not a defense against local malware, browser extensions, or other processes running as the same user. Do not expose port 8091 to other network interfaces or a firewall.
+At each start, the native executable generates a cryptographically random session token and passes it to its local service through the child process environment. The service copies it into memory and clears the environment variable before launching the inference engine. All management requests require the `X-PSLM-Token` header; the token is not written to disk or logs. The service remains bound to loopback and shuts down with the native application. The token protects against ordinary cross-origin requests, but is not a defense against local malware or other processes running as the same user. Do not expose port 8091 to other network interfaces or a firewall.
 
 ## Desktop Automation Safety
 

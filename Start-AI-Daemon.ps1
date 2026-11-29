@@ -22,6 +22,20 @@ $script:IsRecordingMovements = $false
 $script:LastMovementPoint = $null
 $script:MovementTimer = $null
 $script:PowerShellReviews = @{}
+$script:GitHubLoginProcess = $null
+$script:ShutdownRequested = $false
+$script:ApiToken = $null
+
+$configuredApiToken = [string]$env:PSLM_API_TOKEN
+if ($configuredApiToken) {
+    if ($configuredApiToken -notmatch '^[a-f0-9]{64}$') {
+        throw 'PSLM_API_TOKEN must contain exactly 64 lowercase hexadecimal characters.'
+    }
+    $script:ApiToken = $configuredApiToken
+}
+[Environment]::SetEnvironmentVariable('PSLM_API_TOKEN', $null, 'Process')
+$script:OpenBrowser = $env:PSLM_NO_BROWSER -ne '1'
+[Environment]::SetEnvironmentVariable('PSLM_NO_BROWSER', $null, 'Process')
 
 foreach ($path in @($BinCpu, $BinCuda, $ModelsDir, $KnowledgeDir, $RagDir)) {
     if (-not (Test-Path $path)) { New-Item -ItemType Directory -Path $path -Force | Out-Null }
@@ -430,6 +444,48 @@ function Start-LocalServer($Config, [string]$Profile) {
     return $true
 }
 
+function Set-SetupAssetPath([string]$Kind, [string]$SelectedPath) {
+    if ($Kind -notin @('engine','model')) { throw 'Asset kind must be engine or model.' }
+    if ([string]::IsNullOrWhiteSpace($SelectedPath)) { throw 'Enter a path to the selected local asset.' }
+    $assetProfile = Get-InferenceProfile $hardware.Profile
+    $selectedPath = [System.IO.Path]::GetFullPath($SelectedPath)
+    if (-not (Test-Path -LiteralPath $selectedPath -PathType Leaf)) {
+        throw 'The selected path is not an existing file.'
+    }
+    if ($Kind -eq 'engine' -and [System.IO.Path]::GetFileName($selectedPath) -ine 'llama-server.exe') {
+        throw 'Choose the llama-server.exe file from your engine folder.'
+    }
+    if ($Kind -eq 'model' -and [System.IO.Path]::GetExtension($selectedPath) -ine '.gguf') {
+        throw 'Choose a .gguf model file.'
+    }
+
+    $script:AssetSelections[$assetProfile][$Kind] = ConvertTo-StoredAssetPath $selectedPath
+    Save-AssetSelections
+    Write-PslmLog ("Selected $Kind for $assetProfile profile: " + [System.IO.Path]::GetFileName($selectedPath))
+
+    $serverStarted = $false
+    if ((Get-EnginePath $assetProfile) -and (Get-ModelPath $config $assetProfile)) {
+        if ($script:InferenceProcess -and -not $script:InferenceProcess.HasExited) {
+            Stop-Process -Id $script:InferenceProcess.Id -Force
+            if (-not $script:InferenceProcess.WaitForExit(5000)) {
+                throw 'The previous inference server did not stop in time.'
+            }
+        }
+        $script:InferenceProcess = $null
+        $serverStarted = [bool](Start-LocalServer $config $assetProfile)
+    }
+
+    return [pscustomobject]@{
+        cancelled=$false
+        profile=$assetProfile
+        engineName=[System.IO.Path]::GetFileName((Get-EnginePath $assetProfile))
+        modelName=[System.IO.Path]::GetFileName((Get-ModelPath $config $assetProfile))
+        engineInstalled=[bool](Get-EnginePath $assetProfile)
+        modelInstalled=[bool](Get-ModelPath $config $assetProfile)
+        serverStarted=$serverStarted
+    }
+}
+
 function Select-SetupAsset([string]$Kind) {
     if ($Kind -notin @('engine','model')) { throw 'Asset kind must be engine or model.' }
     $assetProfile = Get-InferenceProfile $hardware.Profile
@@ -460,39 +516,7 @@ function Select-SetupAsset([string]$Kind) {
             return [pscustomobject]@{cancelled=$true}
         }
 
-        $selectedPath = [System.IO.Path]::GetFullPath($dialog.FileName)
-        if ($Kind -eq 'engine' -and [System.IO.Path]::GetFileName($selectedPath) -ine 'llama-server.exe') {
-            throw 'Choose the llama-server.exe file from your engine folder.'
-        }
-        if ($Kind -eq 'model' -and [System.IO.Path]::GetExtension($selectedPath) -ine '.gguf') {
-            throw 'Choose a .gguf model file.'
-        }
-
-        $script:AssetSelections[$assetProfile][$Kind] = ConvertTo-StoredAssetPath $selectedPath
-        Save-AssetSelections
-        Write-PslmLog ("Selected $Kind for $assetProfile profile: " + [System.IO.Path]::GetFileName($selectedPath))
-
-        $serverStarted = $false
-        if ((Get-EnginePath $assetProfile) -and (Get-ModelPath $config $assetProfile)) {
-            if ($script:InferenceProcess -and -not $script:InferenceProcess.HasExited) {
-                Stop-Process -Id $script:InferenceProcess.Id -Force
-                if (-not $script:InferenceProcess.WaitForExit(5000)) {
-                    throw 'The previous inference server did not stop in time.'
-                }
-            }
-            $script:InferenceProcess = $null
-            $serverStarted = [bool](Start-LocalServer $config $assetProfile)
-        }
-
-        return [pscustomobject]@{
-            cancelled=$false
-            profile=$assetProfile
-            engineName=[System.IO.Path]::GetFileName((Get-EnginePath $assetProfile))
-            modelName=[System.IO.Path]::GetFileName((Get-ModelPath $config $assetProfile))
-            engineInstalled=[bool](Get-EnginePath $assetProfile)
-            modelInstalled=[bool](Get-ModelPath $config $assetProfile)
-            serverStarted=$serverStarted
-        }
+        return Set-SetupAssetPath $Kind $dialog.FileName
     } finally {
         $dialog.Dispose()
     }
@@ -520,20 +544,24 @@ function Resolve-ProjectPowerShellScript([string]$Path) {
     return $fullPath
 }
 
-function Select-AndExplainPowerShellScript {
-    $dialog = New-Object System.Windows.Forms.OpenFileDialog
-    $dialog.Title = 'Select a PowerShell script inside the PSLM folder'
-    $dialog.Filter = 'PowerShell scripts (*.ps1)|*.ps1'
-    $dialog.CheckFileExists = $true
-    $dialog.Multiselect = $false
-    $dialog.ValidateNames = $true
-    $dialog.InitialDirectory = $Root
+function Select-AndExplainPowerShellScript([string]$SelectedPath = '') {
+    $dialog = $null
     try {
-        if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
-            return [pscustomobject]@{cancelled=$true}
+        if ([string]::IsNullOrWhiteSpace($SelectedPath)) {
+            $dialog = New-Object System.Windows.Forms.OpenFileDialog
+            $dialog.Title = 'Select a PowerShell script inside the PSLM folder'
+            $dialog.Filter = 'PowerShell scripts (*.ps1)|*.ps1'
+            $dialog.CheckFileExists = $true
+            $dialog.Multiselect = $false
+            $dialog.ValidateNames = $true
+            $dialog.InitialDirectory = $Root
+            if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
+                return [pscustomobject]@{cancelled=$true}
+            }
+            $SelectedPath = $dialog.FileName
         }
 
-        $scriptPath = Resolve-ProjectPowerShellScript $dialog.FileName
+        $scriptPath = Resolve-ProjectPowerShellScript $SelectedPath
         $hash = (Get-FileHash -LiteralPath $scriptPath -Algorithm SHA256).Hash
         $scriptInfo = Get-Item -LiteralPath $scriptPath
         if ($scriptInfo.Length -gt 131072) { throw 'The selected script exceeds the 128 KB review limit.' }
@@ -578,7 +606,7 @@ function Select-AndExplainPowerShellScript {
             sha256=$hash
         }
     } finally {
-        $dialog.Dispose()
+        if ($dialog) { $dialog.Dispose() }
     }
 }
 
@@ -837,6 +865,75 @@ function Get-GitCommitIdentity {
     return [pscustomobject]@{name=([string]$name).Trim();email=([string]$email).Trim()}
 }
 
+function Get-GitHubAccountStatus {
+    $gh = Get-Command 'gh' -ErrorAction SilentlyContinue
+    if (-not $gh) {
+        return [pscustomobject]@{
+            installed=$false
+            linked=$false
+            username=''
+            loginInProgress=$false
+        }
+    }
+
+    $loginInProgress = $false
+    if ($script:GitHubLoginProcess) {
+        if ($script:GitHubLoginProcess.HasExited) {
+            $script:GitHubLoginProcess.Dispose()
+            $script:GitHubLoginProcess = $null
+        } else {
+            $loginInProgress = $true
+        }
+    }
+
+    $output = & $gh.Source auth status --hostname github.com 2>&1
+    $linked = $LASTEXITCODE -eq 0
+    $username = ''
+    if ($linked) {
+        $statusText = $output -join "`n"
+        if ($statusText -match '(?im)Logged in to github\.com account ([^\s(]+)') {
+            $username = [string]$Matches[1]
+        }
+    }
+    return [pscustomobject]@{
+        installed=$true
+        linked=$linked
+        username=$username
+        loginInProgress=$loginInProgress
+    }
+}
+
+function Start-GitHubAccountLink {
+    $status = Get-GitHubAccountStatus
+    if (-not $status.installed) { throw 'Install GitHub CLI (gh) before linking a GitHub account.' }
+    if ($status.linked) {
+        return [pscustomobject]@{
+            started=$false
+            linked=$true
+            username=$status.username
+            message='A GitHub account is already linked.'
+        }
+    }
+    if ($status.loginInProgress) {
+        return [pscustomobject]@{
+            started=$false
+            linked=$false
+            message='Complete the GitHub sign-in in the open console window.'
+        }
+    }
+
+    $gh = Get-Command 'gh' -ErrorAction SilentlyContinue
+    if (-not $gh) { throw 'GitHub CLI (gh) is no longer available on PATH.' }
+    $script:GitHubLoginProcess = Start-Process -FilePath $gh.Source `
+        -ArgumentList @('auth','login','--web','--git-protocol','https','--hostname','github.com') `
+        -PassThru
+    return [pscustomobject]@{
+        started=$true
+        linked=$false
+        message='Complete the GitHub device sign-in in the opened console window and browser.'
+    }
+}
+
 function Invoke-ReadOnlyTerminalCommand([string]$Command) {
     $trimmed = $Command.Trim()
     if ($trimmed -match '[;|&<>`]' -or $trimmed -match '\$\(') {
@@ -1005,7 +1102,7 @@ if ($engineInstalled -and $modelInstalled) {
 }
 
 $uiUrl = 'file://' + ($UiPath -replace '\\','/')
-$script:ApiToken = New-ApiToken
+if (-not $script:ApiToken) { $script:ApiToken = New-ApiToken }
 $uiUrl = $uiUrl + '#token=' + $script:ApiToken
 function Start-PslmAppWindow([string]$Url) {
     $browserCandidates = @(
@@ -1039,10 +1136,14 @@ try {
     throw
 }
 Write-PslmLog ('Daemon started with profile ' + $hardware.Profile)
-Start-PslmAppWindow $uiUrl
+if ($script:OpenBrowser) {
+    Start-PslmAppWindow $uiUrl
+} else {
+    Write-PslmLog 'Native PSLM desktop client connected; browser launch disabled'
+}
 
 try {
-    while ($listener.IsListening) {
+    while ($listener.IsListening -and -not $script:ShutdownRequested) {
         $context = $listener.GetContext()
         $request = $context.Request
         $path = $request.Url.AbsolutePath
@@ -1055,6 +1156,9 @@ try {
                 $context.Response.Close()
             } elseif (-not (Test-ApiToken $request)) {
                 Send-JsonResponse $context 401 ([ordered]@{error='Missing or invalid local API token'})
+            } elseif ($path -eq '/shutdown' -and $request.HttpMethod -eq 'POST') {
+                $script:ShutdownRequested = $true
+                Send-JsonResponse $context 200 ([ordered]@{stopping=$true})
             } elseif ($path -eq '/status' -and $request.HttpMethod -eq 'GET') {
                 $activeProfile = Get-InferenceProfile $hardware.Profile
                 $engineNow = Test-InstalledEngine $activeProfile
@@ -1077,14 +1181,30 @@ try {
                     ragIndexExists=(Test-Path -LiteralPath (Join-Path $Root ([string]$config.rag.indexFile)) -PathType Leaf)
                     terminalLog=$TerminalLogPath
                 })
+            } elseif ($path -eq '/github/status' -and $request.HttpMethod -eq 'GET') {
+                Send-JsonResponse $context 200 (Get-GitHubAccountStatus)
+            } elseif ($path -eq '/github/link' -and $request.HttpMethod -eq 'POST') {
+                Send-JsonResponse $context 200 (Start-GitHubAccountLink)
             } elseif ($path -eq '/setup/select' -and $request.HttpMethod -eq 'POST') {
                 $reader = New-Object IO.StreamReader($request.InputStream, $request.ContentEncoding)
                 $body = $reader.ReadToEnd() | ConvertFrom-Json
                 $reader.Dispose()
                 $result = Select-SetupAsset ([string]$body.kind)
                 Send-JsonResponse $context 200 $result
+            } elseif ($path -eq '/setup/path' -and $request.HttpMethod -eq 'POST') {
+                $reader = New-Object IO.StreamReader($request.InputStream, $request.ContentEncoding)
+                $body = $reader.ReadToEnd() | ConvertFrom-Json
+                $reader.Dispose()
+                $result = Set-SetupAssetPath ([string]$body.kind) ([string]$body.path)
+                Send-JsonResponse $context 200 $result
             } elseif ($path -eq '/powershell/explain' -and $request.HttpMethod -eq 'POST') {
                 $result = Select-AndExplainPowerShellScript
+                Send-JsonResponse $context 200 $result
+            } elseif ($path -eq '/powershell/explain-path' -and $request.HttpMethod -eq 'POST') {
+                $reader = New-Object IO.StreamReader($request.InputStream, $request.ContentEncoding)
+                $body = $reader.ReadToEnd() | ConvertFrom-Json
+                $reader.Dispose()
+                $result = Select-AndExplainPowerShellScript ([string]$body.path)
                 Send-JsonResponse $context 200 $result
             } elseif ($path -eq '/powershell/run' -and $request.HttpMethod -eq 'POST') {
                 $reader = New-Object IO.StreamReader($request.InputStream, $request.ContentEncoding)

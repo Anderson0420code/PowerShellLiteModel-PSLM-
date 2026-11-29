@@ -155,6 +155,9 @@
     .terminal-row input { font-family:Consolas,Monaco,monospace; }
     .terminal-toolbar { display:flex; flex-wrap:wrap; gap:7px; margin:0 0 10px; }
     .terminal-toolbar button { min-height:32px; padding:5px 10px; font-size:12px; }
+    .terminal-account { display:flex; align-items:center; flex-wrap:wrap; gap:9px; margin:0 0 12px; padding:10px; border:1px solid var(--line); border-radius:10px; background:var(--inset-bg); }
+    .terminal-account p { margin:0; font-size:12px; }
+    .terminal-account .account-help { flex-basis:100%; color:var(--muted); }
     #agentControls { display:grid; gap:8px; margin-top:12px; }
     .agent-control { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px; border:1px solid var(--line); border-radius:10px; background:var(--inset-bg); }
     .agent-control-name { min-width:0; overflow-wrap:anywhere; color:var(--text); font-size:13px; }
@@ -382,6 +385,11 @@
       <div class="card">
         <h2>TerminalUI｜安全終端</h2>
         <p>只允許列出的唯讀指令；Git 寫入操作需人工核准，不會執行任意 PowerShell 指令。</p>
+        <div class="terminal-account" aria-label="GitHub 帳號連結">
+          <p>GitHub 帳號：<span class="badge" id="githubAccountStatus" role="status" aria-live="polite">檢查中</span></p>
+          <button type="button" class="primary" id="githubAccountLink" disabled>連結 GitHub</button>
+          <p class="account-help" id="githubAccountHelp">使用 GitHub CLI 的裝置登入；PSLM 不會讀取或儲存你的憑證。</p>
+        </div>
         <div class="terminal-toolbar" aria-label="常用安全指令">
           <button type="button" data-terminal-command="help">指令說明</button>
           <button type="button" data-terminal-command="pwd">目前資料夾</button>
@@ -460,6 +468,9 @@
     const terminalRun = document.querySelector('#terminalRun');
     const terminalOutput = document.querySelector('#terminalOutput');
     const terminalClear = document.querySelector('#terminalClear');
+    const githubAccountStatus = document.querySelector('#githubAccountStatus');
+    const githubAccountLink = document.querySelector('#githubAccountLink');
+    const githubAccountHelp = document.querySelector('#githubAccountHelp');
     const agentScan = document.querySelector('#agentScan');
     const agentStatus = document.querySelector('#agentStatus');
     const agentControls = document.querySelector('#agentControls');
@@ -665,6 +676,49 @@
       terminalPrompt.focus();
     }
 
+    async function refreshGitHubAccountStatus() {
+      try {
+        const response = await apiFetch('http://127.0.0.1:8091/github/status');
+        const state = await response.json();
+        if (!response.ok) throw new Error(state.error || '無法檢查 GitHub 帳號。');
+        githubAccountStatus.textContent = state.linked
+          ? `已連結${state.username ? `：${state.username}` : ''}`
+          : state.installed
+            ? (state.loginInProgress ? '等待登入完成' : '尚未連結')
+            : '尚未安裝 GitHub CLI';
+        githubAccountStatus.className = state.linked ? 'badge ok' : 'badge';
+        githubAccountLink.disabled = !state.installed || state.linked || state.loginInProgress;
+        githubAccountLink.textContent = state.linked ? '已連結' : '連結 GitHub';
+        githubAccountHelp.textContent = state.linked
+          ? 'GitHub CLI 已連結；HTTPS Git 推送會使用其憑證。'
+          : state.installed
+            ? (state.loginInProgress
+              ? '請在開啟的主控台視窗與瀏覽器完成登入。'
+              : '使用 GitHub CLI 的裝置登入；PSLM 不會讀取或儲存你的憑證。')
+            : '請先安裝 GitHub CLI (gh)，再使用帳號連結。';
+      } catch (error) {
+        githubAccountStatus.textContent = '無法檢查';
+        githubAccountStatus.className = 'badge';
+        githubAccountLink.disabled = true;
+        githubAccountHelp.textContent = error.message || '無法連接 PSLM 本機服務。';
+      }
+    }
+
+    githubAccountLink.addEventListener('click', async () => {
+      githubAccountLink.disabled = true;
+      githubAccountHelp.textContent = '正在啟動 GitHub 裝置登入...';
+      try {
+        const response = await apiFetch('http://127.0.0.1:8091/github/link', {method:'POST'});
+        const state = await response.json();
+        if (!response.ok) throw new Error(state.error || '無法啟動 GitHub 登入。');
+        githubAccountHelp.textContent = state.message || '請完成 GitHub 裝置登入。';
+      } catch (error) {
+        githubAccountHelp.textContent = error.message || '無法啟動 GitHub 登入。';
+      } finally {
+        await refreshGitHubAccountStatus();
+      }
+    });
+
     terminalRun.addEventListener('click', () => runTerminalCommand(terminalPrompt.value));
     terminalPrompt.addEventListener('keydown', event => {
       if (event.key === 'Enter') runTerminalCommand(terminalPrompt.value);
@@ -748,6 +802,7 @@
         if (!response.ok) throw new Error(`本機 Agent API 連線失敗 (${response.status})`);
         const state = await response.json();
         apiConnected = true;
+        await refreshGitHubAccountStatus();
         profile.textContent = state.profile === 'cuda' ? 'CUDA / NVIDIA' : (state.profile === 'npu-hybrid' ? 'NPU 混合運算' : '純 CPU');
         setupProfile.textContent = profile.textContent;
         engine.textContent = state.engineName || '尚未選取';
