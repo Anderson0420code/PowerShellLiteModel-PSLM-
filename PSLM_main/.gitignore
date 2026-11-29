@@ -1,0 +1,11 @@
+/bin_cpu/*
+/bin_cuda/*
+/models/*
+/pslm.log
+/movements.jsonl
+/rag/*
+/knowledge/*
+/terminal.jsonl
+/asset_paths.json
+/MCP_tools/servers.json
+*.gguf
