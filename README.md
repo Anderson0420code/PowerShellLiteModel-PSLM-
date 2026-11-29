@@ -2,7 +2,7 @@
 
 **Portable Small Language Model** is a USB-first, zero-install local AI control environment. It is designed to keep executable code, downloaded inference engines, and GGUF models on removable media while providing a private local inference server and an optional desktop automation workflow.
 
-**Current beta: v0.0.6 — normal bug-fix; source-only, with no `.exe` included.**
+**Current beta: v0.0.7 — normal bug-fix; source-only, with no `.exe` included.**
 
 Zero-install, air-gapped portable AI assistant and UI Automation click-agent. The source `Run.bat` workflow uses HTML; the standalone Windows executable provides a native desktop interface.
 
@@ -75,7 +75,7 @@ The C# executable embeds the native desktop UI, a real console-based TerminalUI,
 
 At startup the executable extracts its embedded PowerShell service and configuration into a `PSLM_Runtime` folder beside itself, starts the service without a visible console window, and shows the native UI. Open **TerminalUI** from the app's Tools tab, run `PSLM.exe --tui`, or run `PSLM.exe /start.pslm` from Command Prompt/Windows Terminal to use the TUI as the main interface. The TUI supports typed local file paths and safe allow-listed commands. Neither native mode uses a WebView, Edge, Chrome, or any other browser. The app needs a writable location for its runtime folder. `PSLM_installer.exe` embeds `PSLM.exe` and can install it without the project checkout; its desktop shortcut uses Ctrl+Alt+F to start the same TerminalUI command.
 
-The app does not bundle `llama-server.exe` or GGUF weights. Those large third-party assets remain user-selected or are downloaded separately, so users can choose a compatible engine/model and comply with the applicable licenses. For an offline session, place or select those assets locally; no internet connection is required by the app itself once they are available. Windows PowerShell 5.1 and the Windows .NET Framework are used as OS components. The local packaging sources are in `test_code(not pushing)`: build `PSLM.exe` with `Build-PSLM.bat`, then build the source-independent installer with `Build-PSLM-Installer.bat`. The GitHub v0.0.6 release remains source-only.
+The app does not bundle `llama-server.exe` or GGUF weights. Those large third-party assets remain user-selected or are downloaded separately, so users can choose a compatible engine/model and comply with the applicable licenses. For an offline session, place or select those assets locally; no internet connection is required by the app itself once they are available. Windows PowerShell 5.1 and the Windows .NET Framework are used as OS components. The local packaging sources are in `test_code(not pushing)`: build `PSLM.exe` with `Build-PSLM.bat`, then build the source-independent installer with `Build-PSLM-Installer.bat`. The GitHub v0.0.7 release remains source-only.
 
 ### Review a PowerShell script before running it
 

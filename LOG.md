@@ -19,3 +19,4 @@
 26-11-28-05:replaced the executable's faux TerminalUI textbox with an interactive console TUI accessible from the native app or `PSLM.exe --tui`; added terminal-path setup and PowerShell review API routes so TUI workflows stay in the terminal, without changing ui.html
 26-11-28-06:added `/start.pslm` as a TUI launch argument and configured the installer-created desktop shortcut to start it with Ctrl+Alt+F; defaulted shortcut creation on while preserving any existing desktop PSLM shortcut
 26-11-29-01:normal bug-fix v0.0.6: corrected the standalone build script's source-root resolution, restored the repository's root-level source layout, and added GitHub CLI device account linking beside the Git prompt
+26-11-29-02:published the original PSLM source bundle as beta v0.0.7 (normal bug-fix)
