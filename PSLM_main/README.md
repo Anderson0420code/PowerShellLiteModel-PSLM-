@@ -2,7 +2,7 @@
 
 **Portable Small Language Model** is a USB-first, zero-install local AI control environment. It is designed to keep executable code, downloaded inference engines, and GGUF models on removable media while providing a private local inference server and an optional desktop automation workflow.
 
-**Current beta: v0.0.7 — normal bug-fix; source-only, with no `.exe` included.**
+**Current beta: v0.0.7 — feature-rich source release; no `.exe` included.**
 
 Zero-install, air-gapped portable AI assistant and UI Automation click-agent. The source `Run.bat` workflow uses HTML; the standalone Windows executable provides a native desktop interface.
 
