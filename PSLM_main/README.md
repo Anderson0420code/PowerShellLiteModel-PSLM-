@@ -2,7 +2,7 @@
 
 **Portable Small Language Model** is a USB-first, zero-install local AI control environment. It is designed to keep executable code, downloaded inference engines, and GGUF models on removable media while providing a private local inference server and an optional desktop automation workflow.
 
-**Current beta: v0.0.7 — feature-rich source release; no `.exe` included.**
+**Current beta: v0.0.8 — source-only release; no `.exe` included.**
 
 Zero-install, air-gapped portable AI assistant and UI Automation click-agent. The source `Run.bat` workflow uses HTML; the standalone Windows executable provides a native desktop interface.
 
@@ -30,6 +30,7 @@ PSLM uses PowerShell for hardware detection and process orchestration, a local `
 ├── model_sources.txt
 ├── ui.html
 ├── models.json
+├── sys_prompt.md
 ├── asset_paths.json     (created locally; selected engine/model paths)
 ├── LICENSE
 ├── README.md
@@ -67,15 +68,25 @@ CPU mode requires a CPU-compatible engine and a model such as a 1.5B–4B Q4_K_M
 
 Selections on the same drive as PSLM are saved as relative paths so they remain portable when a USB drive letter changes. Selections on another drive use absolute paths. Choices are saved locally in `asset_paths.json`, which is excluded from Git. Existing files in `bin_cpu`, `bin_cuda`, and `models/cpu-model.gguf` or `models/cuda-model.gguf` continue to work as defaults.
 
-The source HTML UI stores chat history in that browser's local storage. The standalone executable instead stores up to 12 recent messages in `PSLM_Runtime\chat-history.json`. Both histories remain on the computer and are not synchronized to a cloud service.
+The browser chat and locally built native chat support attaching up to five local text files (128 KB combined per message), listing `.gguf` files in `models/`, and selecting a model. The currently selected model outside `models/` is also listed. Switching models restarts local inference. `sys_prompt.md` is loaded for each chat request (maximum 64 KB); edits apply to the next request. The low, standard, and high thinking settings set generation limits of 512, 1024, and 2048 tokens respectively; they do not enable hidden reasoning on models that do not support it. Attached contents are sent only to the local model and are included in the local chat history. The native implementation remains local-only and is not included in this source-only release.
+
+The source HTML UI stores chat history in that browser's local storage. The standalone executable instead stores up to 12 recent messages in `PSLM_Runtime\chat-history.json` and theme/focus preferences in `PSLM_Runtime\ui-preferences.json`. Both histories remain on the computer and are not synchronized to a cloud service.
 
 ## Native standalone Windows application (local build)
 
 The C# executable embeds the native desktop UI, a real console-based TerminalUI, Agent controls, local service script, asset downloader, configuration, and documentation. Chat, setup, RAG indexing, movement recording, PowerShell explanation, and approval-driven desktop actions run locally. The TerminalUI is an interactive text interface in a terminal, not a textbox inside the GUI.
 
+The native chat also offers persistent light/dark themes, a focus mode, local chat-history controls, and a one-click copy action for the latest response. GitHub account linking uses GitHub CLI device sign-in; credentials remain managed by `gh`. These native-app controls complement the source HTML interface and do not add GitHub credentials to PSLM.
+
 At startup the executable extracts its embedded PowerShell service and configuration into a `PSLM_Runtime` folder beside itself, starts the service without a visible console window, and shows the native UI. Open **TerminalUI** from the app's Tools tab, run `PSLM.exe --tui`, or run `PSLM.exe /start.pslm` from Command Prompt/Windows Terminal to use the TUI as the main interface. The TUI supports typed local file paths and safe allow-listed commands. Neither native mode uses a WebView, Edge, Chrome, or any other browser. The app needs a writable location for its runtime folder. `PSLM_installer.exe` embeds `PSLM.exe` and can install it without the project checkout; its desktop shortcut uses Ctrl+Alt+F to start the same TerminalUI command.
 
-The app does not bundle `llama-server.exe` or GGUF weights. Those large third-party assets remain user-selected or are downloaded separately, so users can choose a compatible engine/model and comply with the applicable licenses. For an offline session, place or select those assets locally; no internet connection is required by the app itself once they are available. Windows PowerShell 5.1 and the Windows .NET Framework are used as OS components. The local packaging sources are in `test_code(not pushing)`: build `PSLM.exe` with `Build-PSLM.bat`, then build the source-independent installer with `Build-PSLM-Installer.bat`. The GitHub v0.0.7 release remains source-only.
+The app does not bundle `llama-server.exe` or GGUF weights. Those large third-party assets remain user-selected or are downloaded separately, so users can choose a compatible engine/model and comply with the applicable licenses. For an offline session, place or select those assets locally; no internet connection is required by the app itself once they are available. Windows PowerShell 5.1 and the Windows .NET Framework are used as OS components. The local packaging sources are in `test_code(not pushing)` and are intentionally excluded from this source-only beta; no `.exe` files are published.
+
+The local native setup page shows detected RAM, CPU threads, NVIDIA GPU/VRAM, and conservative model-size suggestions. These measurements are estimates, not compatibility guarantees. Its opt-in asset downloader accepts direct HTTPS links from the approved GitHub/Hugging Face hosts, requires a 64-character SHA-256 supplied by the user, checks GGUF headers or engine archives, and does not overwrite existing assets. A matching checksum verifies downloaded bytes only when compared with a trusted publisher value; it is not a code signature.
+
+The native app can import `.txt`, `.md`, `.csv`, `.json`, and `.log` project files into its local knowledge folder (20 MiB per file, 50 MiB per selection), rebuild the RAG index, show retrieved source references in chat, and export a Markdown transcript. **Data & Privacy** can create a user-selected ZIP backup of recent chat, UI preferences, and supported project files; restore requires confirmation, replaces matching data files, and rebuilds the knowledge index. Models, engines, credentials, MCP configuration, and logs are excluded. Its diagnostic report includes hardware and setup state but excludes prompts, conversation text, credentials, full paths, and log contents.
+
+Desktop Agent actions and native MCP tool calls have bounded local JSONL audit logs. MCP servers are external programs that run with the Windows account's permissions; starting a server and calling a tool each require typed confirmation. Audit entries contain action/server/tool metadata and outcomes only, not prompt text or tool arguments. PSLM does not currently provide a signed self-updater: code-signing credentials and a release trust/update policy are prerequisites. Email account linking is not required for local features.
 
 ### Model Context Protocol (MCP)
 
@@ -209,7 +220,7 @@ The following Git operations are state-changing and require Human-in-the-Loop ap
 
 Git commits use the configured Git identity (`user.name` and `user.email`) when available; otherwise PSLM uses the fallback identity `PSLM User <pslm@localhost>`.
 
-The HTML TerminalUI includes **Link GitHub** for the Git prompt. It requires the GitHub CLI (`gh`) and opens GitHub's device sign-in in a separate console and browser. GitHub CLI manages the credentials and configures HTTPS Git authentication; PSLM does not read or store access tokens. Review the GitHub account and repository before approving `git push`.
+The HTML TerminalUI and native desktop app include GitHub account linking for HTTPS Git authentication. They require the GitHub CLI (`gh`) and open GitHub's device sign-in in a separate console and browser. GitHub CLI manages the credentials; PSLM does not read or store access tokens. Review the GitHub account and repository before approving `git push`.
 
 Terminal file access is resolved beneath the PSLM USB directory. Shell expansion characters, command chaining, arbitrary executable names, redirection, and paths outside the project are rejected. Every command and output summary is appended to `terminal.jsonl`, which is excluded from Git and may contain sensitive filesystem names or output.
 

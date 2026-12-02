@@ -21,7 +21,7 @@ available without it.
 The locally built native executable also has a `--mcp-server` mode. Its
 embedded PowerShell server runs as a child process; the executable forwards
 only MCP protocol messages over stdio. The C# packaging source and executable
-are not included in the public v0.0.7 source bundle.
+are not included in the public v0.0.8 source bundle.
 
 ## Built-in tools
 
@@ -37,9 +37,11 @@ The local native TerminalUI can connect to external MCP stdio servers. On first
 run, PSLM creates `PSLM_Runtime\MCP_tools\servers.json` from
 `servers.example.json`. Add each server there and choose option 9 in
 TerminalUI, or use the native app's **Open MCP Client** button. A configured
-server starts only when selected; PSLM lists its tools and requires the
-operator to type `APPROVE` before every tool call. The native C# client and EXE
-are local-only and are not part of the public v0.0.7 source bundle.
+server starts only when selected. The client first asks the operator to type
+`RUN`; after listing tools, it requires `APPROVE` before every tool call.
+External servers run with the Windows account's permissions and may have
+side-effects. The native C# client and EXE are local-only and are not part of
+the public v0.0.8 source bundle.
 
 Example configuration:
 
@@ -63,3 +65,10 @@ servers can be written in any language with an MCP stdio implementation. Keep
 secrets out of this JSON file; use environment variables and refer to them with
 `%VARIABLE_NAME%` in an `env` value. Treat every configured server as code
 running with your Windows account's permissions.
+
+The native client writes `PSLM_Runtime\mcp-audit.jsonl` and rotates one prior
+file when the log exceeds 2 MiB. The daemon separately records desktop action
+types and outcomes in `agent-audit.jsonl` with the same size bound. These logs
+contain timestamps and action/server/tool metadata only; they do not contain
+prompts, tool arguments, action text, or tool results. The native client refuses
+to call a tool if it cannot record the approval event.

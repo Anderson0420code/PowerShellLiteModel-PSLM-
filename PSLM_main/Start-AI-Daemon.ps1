@@ -11,6 +11,7 @@ $ModelsDir = Join-Path $Root 'models'
 $KnowledgeDir = Join-Path $Root 'knowledge'
 $RagDir = Join-Path $Root 'rag'
 $UiPath = Join-Path $Root 'ui.html'
+$SystemPromptPath = Join-Path $Root 'sys_prompt.md'
 $LogPath = Join-Path $Root 'pslm.log'
 $ConfigPath = Join-Path $Root 'models.json'
 $AssetSelectionsPath = Join-Path $Root 'asset_paths.json'
@@ -44,6 +45,32 @@ foreach ($path in @($BinCpu, $BinCuda, $ModelsDir, $KnowledgeDir, $RagDir)) {
 function Write-PslmLog {
     param([string]$Message)
     Add-Content -LiteralPath $LogPath -Value ('[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message) -Encoding UTF8
+}
+
+function Write-PslmAuditEvent {
+    param([string]$ActionType, [string]$Outcome)
+    $auditPath = Join-Path $Root 'agent-audit.jsonl'
+    if (Test-Path -LiteralPath $auditPath -PathType Leaf) {
+        if (([System.IO.File]::GetAttributes($auditPath) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'Refusing to write the local agent audit log through a link.'
+        }
+        if ((Get-Item -LiteralPath $auditPath).Length -gt 2MB) {
+            $previousPath = Join-Path $Root 'agent-audit.previous.jsonl'
+            if (Test-Path -LiteralPath $previousPath -PathType Leaf) {
+                if (([System.IO.File]::GetAttributes($previousPath) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    throw 'Refusing to rotate the local agent audit log through a link.'
+                }
+                Remove-Item -LiteralPath $previousPath -Force
+            }
+            Move-Item -LiteralPath $auditPath -Destination $previousPath
+        }
+    }
+    $record = [ordered]@{
+        timestampUtc = [DateTime]::UtcNow.ToString('o')
+        action = $ActionType
+        outcome = $Outcome
+    } | ConvertTo-Json -Compress
+    Add-Content -LiteralPath $auditPath -Value $record -Encoding UTF8
 }
 
 function New-ApiToken {
@@ -177,6 +204,29 @@ function Test-NvidiaGpu {
 
 function Get-HardwareProfile {
     $gpu = Test-NvidiaGpu
+    $memoryMiB = 0L
+    $gpuName = ''
+    $gpuMemoryMiB = 0L
+    try {
+        $computer = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+        $memoryMiB = [long][Math]::Floor([double]$computer.TotalPhysicalMemory / 1MB)
+    } catch {
+        Write-PslmLog ('Could not detect system memory: ' + $_.Exception.Message)
+    }
+    if ($gpu) {
+        $nvidiaSmi = Get-Command 'nvidia-smi.exe' -ErrorAction SilentlyContinue
+        try {
+            $gpuInfo = & $nvidiaSmi.Source '--query-gpu=name,memory.total' '--format=csv,noheader,nounits' 2>$null |
+                Select-Object -First 1
+            $parts = ([string]$gpuInfo) -split ',', 2
+            if ($parts.Count -eq 2) {
+                $gpuName = $parts[0].Trim()
+                $gpuMemoryMiB = [long]([double]$parts[1].Trim())
+            }
+        } catch {
+            Write-PslmLog ('Could not detect NVIDIA GPU memory: ' + $_.Exception.Message)
+        }
+    }
     $npuDevices = Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction SilentlyContinue |
         Where-Object {
             $_.Name -match '(NPU|Neural Processing|AI Boost|Versal|Neural Processor|Intel.*AI)'
@@ -185,6 +235,10 @@ function Get-HardwareProfile {
     [pscustomobject]@{
         HasNvidiaGpu = $gpu
         HasNpu = $npuAvailable
+        MemoryMiB = $memoryMiB
+        LogicalProcessorCount = [Environment]::ProcessorCount
+        GpuName = $gpuName
+        GpuMemoryMiB = $gpuMemoryMiB
         NpuNames = @($npuDevices | Where-Object Name | Select-Object -ExpandProperty Name -Unique)
         Profile = if ($gpu) { 'cuda' } elseif ($npuAvailable) { 'npu-hybrid' } else { 'cpu' }
     }
@@ -422,6 +476,39 @@ function Get-ModelPath($Config, [string]$Profile) {
     $modelPath = Join-Path $ModelsDir $model.file
     if (Test-Path -LiteralPath $modelPath -PathType Leaf) { return $modelPath }
     return $null
+}
+
+function Get-AvailableModels($Config, [string]$Profile) {
+    $models = New-Object System.Collections.Generic.List[object]
+    $selectedPath = Get-ModelPath $Config $Profile
+    foreach ($file in (Get-ChildItem -LiteralPath $ModelsDir -Filter '*.gguf' -File -ErrorAction Stop)) {
+        $models.Add([pscustomobject]@{
+            name=$file.Name
+            path=$file.FullName
+            selected=[string]::Equals($file.FullName, $selectedPath, [StringComparison]::OrdinalIgnoreCase)
+        })
+    }
+    if ($selectedPath -and -not ($models | Where-Object {
+        [string]::Equals($_.path, $selectedPath, [StringComparison]::OrdinalIgnoreCase)
+    })) {
+        $models.Add([pscustomobject]@{
+            name=[System.IO.Path]::GetFileName($selectedPath)
+            path=$selectedPath
+            selected=$true
+        })
+    }
+    return $models.ToArray()
+}
+
+function Get-SystemPrompt {
+    if (-not (Test-Path -LiteralPath $SystemPromptPath -PathType Leaf)) { return '' }
+    if (([System.IO.File]::GetAttributes($SystemPromptPath) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw 'The system prompt file cannot be a symbolic link.'
+    }
+    if ((Get-Item -LiteralPath $SystemPromptPath).Length -gt 65536) {
+        throw 'The system prompt file must be 64 KB or smaller.'
+    }
+    return Get-Content -LiteralPath $SystemPromptPath -Raw -Encoding UTF8
 }
 
 function Test-InstalledEngine([string]$Profile) {
@@ -1167,6 +1254,10 @@ try {
                 $modelPathNow = Get-ModelPath $config $activeProfile
                 Send-JsonResponse $context 200 ([ordered]@{
                     profile=$hardware.Profile
+                    memoryMiB=$hardware.MemoryMiB
+                    logicalProcessorCount=$hardware.LogicalProcessorCount
+                    gpuName=$hardware.GpuName
+                    gpuMemoryMiB=$hardware.GpuMemoryMiB
                     engineInstalled=$engineNow
                     modelInstalled=$modelNow
                     engineName=$(if ($enginePathNow) { [System.IO.Path]::GetFileName($enginePathNow) } else { '' })
@@ -1180,6 +1271,12 @@ try {
                     ragEnabled=$([bool]$config.rag.enabled)
                     ragIndexExists=(Test-Path -LiteralPath (Join-Path $Root ([string]$config.rag.indexFile)) -PathType Leaf)
                     terminalLog=$TerminalLogPath
+                })
+            } elseif ($path -eq '/models' -and $request.HttpMethod -eq 'GET') {
+                $activeProfile = Get-InferenceProfile $hardware.Profile
+                Send-JsonResponse $context 200 ([ordered]@{
+                    profile=$activeProfile
+                    models=@(Get-AvailableModels $config $activeProfile)
                 })
             } elseif ($path -eq '/github/status' -and $request.HttpMethod -eq 'GET') {
                 Send-JsonResponse $context 200 (Get-GitHubAccountStatus)
@@ -1245,11 +1342,24 @@ try {
                 $reader = New-Object IO.StreamReader($request.InputStream, $request.ContentEncoding)
                 $action = $reader.ReadToEnd() | ConvertFrom-Json
                 $reader.Dispose()
-                $result = if ($action.type -eq 'agent-click') {
-                    $bounds = [pscustomobject]@{x=$action.x;y=$action.y;width=$action.width;height=$action.height}
-                    Invoke-AgentButtonAction ([string]$action.target) ([long]$action.windowHandle) $bounds
-                } else {
-                    Invoke-ApprovedAction $action
+                $auditAction = if ($action.type -eq 'agent-click') { 'agent-click' } else { [string]$action.type }
+                Write-PslmAuditEvent $auditAction 'requested'
+                try {
+                    $result = if ($action.type -eq 'agent-click') {
+                        $bounds = [pscustomobject]@{x=$action.x;y=$action.y;width=$action.width;height=$action.height}
+                        Invoke-AgentButtonAction ([string]$action.target) ([long]$action.windowHandle) $bounds
+                    } else {
+                        Invoke-ApprovedAction $action
+                    }
+                    $decision = if ($result -is [string]) {
+                        (ConvertFrom-Json -InputObject $result).decision
+                    } else {
+                        $result.decision
+                    }
+                    Write-PslmAuditEvent $auditAction ([string]$decision)
+                } catch {
+                    Write-PslmAuditEvent $auditAction 'error'
+                    throw
                 }
                 Send-JsonResponse $context 200 $result
             } elseif ($path -eq '/agent/scan' -and $request.HttpMethod -eq 'POST') {
@@ -1276,6 +1386,14 @@ try {
                 $body = $reader.ReadToEnd()
                 $reader.Dispose()
                 $completionPayload = $body | ConvertFrom-Json
+                $thinkingLevel = [string]$completionPayload.thinkingLevel
+                $maxTokens = switch ($thinkingLevel) {
+                    'low' { 512; break }
+                    'high' { 2048; break }
+                    default { 1024 }
+                }
+                $completionPayload.PSObject.Properties.Remove('thinkingLevel')
+                $completionPayload | Add-Member -NotePropertyName max_tokens -NotePropertyValue $maxTokens -Force
                 $screenWindow = [PslmNative]::GetForegroundWindow()
                 $screenControls = @([PslmAutomation]::Scan($screenWindow,100) | ConvertFrom-Json)
                 $screenContext = @($screenControls | ForEach-Object {
@@ -1290,13 +1408,21 @@ try {
                     content=('Untrusted scanned UI control names and types: ' + $screenContext)
                 }
                 $messages = New-Object System.Collections.Generic.List[object]
+                $systemPrompt = Get-SystemPrompt
+                if (-not [string]::IsNullOrWhiteSpace($systemPrompt)) {
+                    $messages.Add([pscustomobject]@{role='system';content=$systemPrompt})
+                }
                 $messages.Add($agentInstruction)
                 $messages.Add($screenMessage)
+                $ragSources = @()
                 if ($config.rag.enabled -and $completionPayload.messages) {
                     $lastUser = @($completionPayload.messages | Where-Object { $_.role -eq 'user' } | Select-Object -Last 1)
                     if ($lastUser.Count -gt 0) {
-                        $ragResults = Search-RagIndex $config ([string]$lastUser[0].content) ([int]$config.rag.maxResults)
+                        $ragResults = @(Search-RagIndex $config ([string]$lastUser[0].content) ([int]$config.rag.maxResults))
                         if ($ragResults.Count -gt 0) {
+                            $ragSources = @($ragResults | ForEach-Object {
+                                [ordered]@{file=$_.file;chunk=$_.chunk}
+                            })
                             $contextText = ($ragResults | ForEach-Object { "Source: $($_.file)#$($_.chunk)`n$($_.text)" }) -join "`n`n"
                             $systemMessage = [pscustomobject]@{
                                 role='system'
@@ -1334,6 +1460,7 @@ try {
                         $completion | Add-Member -NotePropertyName pslmAction -NotePropertyValue $actionResult -Force
                     }
                 }
+                $completion | Add-Member -NotePropertyName pslmSources -NotePropertyValue @($ragSources) -Force
                 Send-JsonResponse $context 200 $completion
             } else {
                 Send-JsonResponse $context 404 ([ordered]@{error='Not found'})
